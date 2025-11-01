@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Plataforma GIS: Sismos, Red Eléctrica y Análisis de Riesgo</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+        crossorigin=""/>
+
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-control-geocoder@2.4.0/dist/Control.Geocoder.css" />
+    
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+
+    <style>
+        /* Estilos esenciales */
+        #map {
+            height: 100vh;
+            width: 100%;
+        }
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden; 
+        }
+        /* Estilo para el contenido del popup */
+        .leaflet-popup-content td, 
+        .leaflet-popup-content th {
+            padding: 2px 5px;
+            border-bottom: 1px solid #ddd;
+        }
+
+        /* --- ESTILOS DEL PANEL DE CONTROL SÍSMICO (ANALISIS SISMICO) --- */
+        .seismic-control {
+            background: white;
+            padding: 10px;
+            border-radius: 5px;
+            box-shadow: 0 1px 5px rgba(0,0,0,0.4);
+            cursor: auto;
+            margin-top: 10px; 
+            z-index: 1000; 
+        }
+        /* Estilo para el encabezado del panel que es clicable */
+        .seismic-header {
+            cursor: pointer;
+            user-select: none; 
+            margin: -10px -10px 10px -10px; 
+            padding: 10px;
+            font-size: 1.1em;
+            font-weight: bold;
+            border-bottom: 1px solid #ccc;
+        }
+        .seismic-control button {
+            display: block;
+            width: 100%;
+            padding: 5px;
+            margin-top: 8px;
+            cursor: pointer;
+            background-color: #f0f0f0;
+            border: 1px solid #ccc;
+            border-radius: 3px;
+        }
+        .date-search-container {
+            margin-top: 10px;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        .date-search-container input[type="date"],
+        .date-search-container input[type="number"] {
+            width: 90%;
+            margin-bottom: 5px;
+            padding: 3px;
+        }
+        
+        /* Estilo para el marcador de estrella (Sismos) */
+        .star-icon {
+            text-align: center;
+            line-height: 25px; 
+            font-size: 20px;
+            color: orange; 
+            text-shadow: 0 0 2px black;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <script src="https://unpkg.com/leaflet-control-geocoder@2.4.0/dist/Control.Geocoder.js"></script>
+
+    <script>
+        // --- 1. CONFIGURACIÓN INICIAL ---
+
+        const santiagoCoords = [-33.4489, -70.6693];
+        const zoomLevel = 5; 
+
+        const map = L.map('map').setView(santiagoCoords, zoomLevel);
+
+        // Desactivar el zoom de doble clic del mapa por defecto.
+        map.doubleClickZoom.disable(); 
+
+        const capasURLs = {
+            "Línea 1": "https://raw.githubusercontent.com/transelectuc25-uc/plataformagis/main/Linea_Transmision1.geojson",
+            "Línea 2": "https://raw.githubusercontent.com/transelectuc25-uc/plataformagis/main/Linea_Transmision2.geojson",
+            "Línea 3": "https://raw.githubusercontent.com/transelectuc25-uc/plataformagis/main/Linea_Transmision3.geojson",
+            "Línea 4": "https://raw.githubusercontent.com/transelectuc25-uc/plataformagis/main/Linea_Transmision4.geojson",
+            "Subestaciones 1": "https://raw.githubusercontent.com/transelectuc25-uc/plataformagis/main/Subestaciones_1.geojson",
+            "Subestaciones 2": "https://raw.githubusercontent.com/transelectuc25-uc/plataformagis/main/Subestaciones_2.geojson",
+            "Subestaciones 3": "https://raw.githubusercontent.com/transelectuc25-uc/plataformagis/main/Subestaciones_3.geojson",
+            "Subestaciones 4": "https://raw.githubusercontent.com/transelectuc25-uc/plataformagis/main/Subestaciones_4.geojson"
+        };
+        
+        let currentEarthquakeLayer = null; 
+        const EARTHQUAKE_LAYER_NAME = "Sismos Cargados (USGS)"; 
+        let influenceBufferLayer = null; 
+        let lastEpicenterData = null; 
+        let clickMarker = null; 
+
+        let allInfrastructureLayers = {}; 
+
+
+        function getColorForLayer(name) {
+            if (name.includes("Línea 1")) return '#ff0000'; 
+            if (name.includes("Línea 2")) return '#00cc00'; 
+            if (name.includes("Línea 3")) return '#0000ff'; 
+            if (name.includes("Línea 4")) return '#cc9900'; 
+            return '#000000'; 
+        }
+
+        function createPopupContent(properties) {
+            if (!properties) {
+                return '<span>No se encontraron propiedades de datos.</span>';
+            }
+            let content = '<table style="width: 100%; border-collapse: collapse;">';
+            content += '<thead><tr><th style="text-align: left; background-color: #f2f2f2;">Campo</th><th style="text-align: left; background-color: #f2f2f2;">Valor</th></tr></thead><tbody>';
+
+            for (const key in properties) {
+                if (properties.hasOwnProperty(key)) {
+                    if (properties[key] !== null && properties[key] !== undefined && key.toLowerCase() !== 'gid') {
+                        const formattedKey = key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
+                        content += `<tr><td><b>${formattedKey}</b></td><td>${properties[key]}</td></tr>`;
+                    }
+                }
+            }
+            content += '</tbody></table>';
+            return content;
+        }
+
+
+        // --- 2. MAPAS BASE y CONTROLADOR DE CAPAS ESTÁNDAR ---
+
+        const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors'
+        }).addTo(map);
+
+        const cartoLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; <a href="https://carto.com/attributions">CARTO</a>'
+        });
+        
+        const baseMaps = {
+            "OpenStreetMap (OSM)": osmLayer,
+            "CartoDB Claro": cartoLayer
+        };
+        
+        const layersControl = L.control.layers(baseMaps, {}, {
+            collapsed: true, 
+            position: 'topright' 
+        }).addTo(map);
+
+
+        // --- 3. CONTROLES ADICIONALES (Geocoder) ---
+
+        L.Control.geocoder({
+            collapsed: true,
+            placeholder: 'Buscar dirección o lugar...',
+            position: 'topright' 
+        }).addTo(map);
+
+
+        // --- 4. CARGA DINÁMICA DE CAPAS GEOJSON (Red Eléctrica) ---
+        
+        function loadGeoJSONAndAddToControl(name, url) {
+            fetch(url)
+                .then(response => response.json())
+                .then(data => {
+                    const layerName = `Infraestructura Eléctrica: ${name}`; 
+                    
+                    const geojsonLayer = L.geoJSON(data, {
+                        onEachFeature: function (feature, layer) {
+                            layer.bindPopup(createPopupContent(feature.properties));
+                        },
+                        style: function (feature) {
+                            return {
+                                color: getColorForLayer(name),
+                                weight: name.includes("Línea") ? 3 : 1,
+                                opacity: 0.8,
+                                fillOpacity: name.includes("Subestaciones") ? 0.8 : 0
+                            };
+                        },
+                        pointToLayer: function (feature, latlng) {
+                            return L.circleMarker(latlng, {
+                                radius: 5,
+                                fillColor: '#ff7800',
+                                color: "#000",
+                                weight: 1,
+                                opacity: 1,
+                                fillOpacity: 0.8
+                            });
+                        }
+                    });
+                    
+                    geojsonLayer.addTo(map);
+                    layersControl.addOverlay(geojsonLayer, layerName);
+
+                    allInfrastructureLayers[name] = geojsonLayer; 
+                    
+                })
+                .catch(error => console.error(`Error al cargar ${name}:`, error));
+        }
+
+        for (const name in capasURLs) {
+            loadGeoJSONAndAddToControl(name, capasURLs[name]);
+        }
+
+
+        // --- 5. LÓGICA DE SISMOS (USGS) Y ANÁLISIS DE RIESGO ---
+
+        function clearEarthquakeLayer() {
+            if (currentEarthquakeLayer) {
+                map.removeLayer(currentEarthquakeLayer);
+                layersControl.removeLayer(currentEarthquakeLayer); 
+                currentEarthquakeLayer = null;
+            }
+            clearInfluenceBuffer();
+        }
+
+        function clearInfluenceBuffer() {
+            if (influenceBufferLayer) {
+                map.removeLayer(influenceBufferLayer);
+                layersControl.removeLayer(influenceBufferLayer);
+                influenceBufferLayer = null;
+                lastEpicenterData = null; 
+            }
+        }
+        
+        function clearAllSeismicLayers() {
+            clearEarthquakeLayer(); 
+            
+            if (clickMarker) {
+                map.removeLayer(clickMarker);
+                clickMarker = null;
+            }
+            
+            for (const name in allInfrastructureLayers) {
+                const layer = allInfrastructureLayers[name];
+                layer.eachLayer(feature => {
+                     if (feature.setStyle) {
+                        const originalColor = getColorForLayer(name);
+                        const originalWeight = name.includes("Línea") ? 3 : 1;
+                        feature.setStyle({ color: originalColor, weight: originalWeight, fillOpacity: name.includes("Subestaciones") ? 0.8 : 0 });
+                        feature.bindPopup(createPopupContent(feature.feature.properties)); 
+                    }
+                });
+            }
+
+            alert("Todas las capas sísmicas y estilos de infraestructura han sido eliminadas/restaurados.");
+        }
+
+
+        function getStarIcon(magnitude) {
+            let color;
+            if (magnitude > 5.5) color = "#f03"; 
+            else if (magnitude > 4.5) color = "#ffae19"; 
+            else if (magnitude > 3.5) color = "#ffed19"; 
+            else color = "#0099ff"; 
+
+            const iconSize = magnitude * 5 + 10; 
+            
+            return L.divIcon({
+                className: 'star-marker', 
+                html: `<div class="star-icon" style="color: ${color}; font-size: ${iconSize}px; width: ${iconSize}px; height: ${iconSize}px;">★</div>`,
+                iconSize: [iconSize, iconSize],
+                iconAnchor: [iconSize / 2, iconSize / 2]
+            });
+        }
+
+        function getSimulatedPGA(mag) {
+            let pgaValue = 0;
+            const randomness = Math.random() * 0.2 + 0.9; 
+            
+            if (mag >= 8.0) { 
+                pgaValue = (Math.pow(10, mag - 7.5) * 5) * randomness;
+                
+            } else if (mag >= 7.0) { 
+                pgaValue = (Math.random() * (45 - 20) + 20) * randomness;
+            } else if (mag >= 6.0) { 
+                pgaValue = (Math.random() * (20 - 10) + 10) * randomness;
+            } else if (mag >= 5.0) { 
+                pgaValue = (Math.random() * (10 - 5) + 5) * randomness;
+            } else { 
+                pgaValue = (Math.random() * (5 - 1) + 1) * randomness;
+            }
+
+            return pgaValue.toFixed(2);
+        }
+
+        function attenuatePGA(pgaMax, distanceKm) {
+            if (distanceKm <= 5) return pgaMax; 
+            
+            const attenuatedPGA = pgaMax * (1 / (1 + (distanceKm / 50))); 
+            
+            return Math.max(attenuatedPGA, 1.0); 
+        }
+        
+        function exportToExcel(substationData, lineData, mag) {
+            const wb = XLSX.utils.book_new();
+
+            const ws_sub = XLSX.utils.json_to_sheet(substationData);
+            XLSX.utils.book_append_sheet(wb, ws_sub, "Subestaciones Afectadas");
+
+            const ws_line = XLSX.utils.json_to_sheet(lineData);
+            XLSX.utils.book_append_sheet(wb, ws_line, "Líneas de Distribución");
+
+            const filename = `Analisis_Riesgo_Sismico_M${mag.toFixed(1)}.xlsx`;
+            XLSX.writeFile(wb, filename);
+
+            alert(`¡Análisis completado! Se ha generado el archivo:\n${filename}\n\nSubestaciones afectadas: ${substationData.length}\nLíneas afectadas: ${lineData.length}`);
+        }
+
+        // ----------------------------------------------------
+        // FUNCIÓN DE ANÁLISIS DE INFRAESTRUCTURA 
+        // ----------------------------------------------------
+        function performInfrastructureAnalysis() {
+            if (!influenceBufferLayer || !lastEpicenterData) {
+                alert("¡Error! Debes cargar un sismo y generar el Área de Influencia (buffer) primero.");
+                return;
+            }
+
+            const { epicenter, pgaMax, radius, mag } = lastEpicenterData;
+            
+            let affectedSubstationsData = [];
+            let affectedLinesData = [];
+            
+            function analyzeAndCollectData(feature, layerName, layer) {
+                
+                let featureCenter;
+                if (layer.getLatLng) {
+                    featureCenter = layer.getLatLng();
+                } else if (layer.getBounds) {
+                    featureCenter = layer.getBounds().getCenter();
+                } else {
+                    console.error("No se pudo obtener el centro de la entidad:", feature);
+                    return; 
+                }
+
+                const distanceMeters = epicenter.distanceTo(featureCenter);
+                const distanceKm = distanceMeters / 1000;
+                const pgaEstimated = attenuatePGA(pgaMax, distanceKm);
+                const isWithinHazardZone = distanceMeters <= radius * 1.05; 
+
+                if (isWithinHazardZone) {
+                    
+                    const originalProps = layer.feature.properties;
+
+                    const reportEntry = {
+                        ...originalProps,
+                        "PGA_EPICENTRO_%g": pgaMax.toFixed(2),
+                        "PGA_ATENUADA_%g": pgaEstimated.toFixed(2),
+                        "DISTANCIA_EPICENTRAL_KM": distanceKm.toFixed(1) 
+                    };
+                    
+                    if (layerName.includes("Subestaciones")) {
+                        affectedSubstationsData.push(reportEntry);
+                    } else if (layerName.includes("Línea")) {
+                        affectedLinesData.push(reportEntry);
+                    }
+                }
+                
+                if (layer.setStyle) {
+                    const originalColor = getColorForLayer(layerName);
+                    const originalWeight = layerName.includes("Línea") ? 3 : 1;
+                    const originalFillOpacity = layerName.includes("Subestaciones") ? 0.8 : 0;
+                    
+                    if (isWithinHazardZone) {
+                        layer.setStyle({ color: '#ff0000', weight: 4, fillOpacity: 0.8 }); 
+                    } else {
+                        layer.setStyle({ color: originalColor, weight: originalWeight, fillOpacity: originalFillOpacity }); 
+                    }
+                }
+            }
+
+            for (const name in allInfrastructureLayers) {
+                const layer = allInfrastructureLayers[name];
+                
+                layer.eachLayer(feature => { 
+                    analyzeAndCollectData(feature.feature, name, feature); 
+                });
+            }
+
+            if (affectedSubstationsData.length > 0 || affectedLinesData.length > 0) {
+                exportToExcel(affectedSubstationsData, affectedLinesData, mag);
+            } else {
+                alert(`Análisis completado (M${mag.toFixed(1)}).\n\nNo se encontró infraestructura eléctrica dentro del radio de influencia de riesgo.`);
+            }
+
+            if (clickMarker) {
+                map.removeLayer(clickMarker);
+                clickMarker = null;
+            }
+        }
+
+
+        function drawInfluenceBuffer(latlng, mag, pgaSimulated) {
+            clearInfluenceBuffer(); 
+            
+            let radiusKm;
+            if (mag <= 4.0) {
+                radiusKm = 0; 
+            } else if (mag < 6.0) {
+                radiusKm = 10 * Math.pow(10, mag - 4); 
+            } else {
+                radiusKm = 20 * Math.pow(10, (mag - 6) / 1.5);
+            }
+
+            if (radiusKm > 0) {
+                lastEpicenterData = {
+                    epicenter: latlng,
+                    pgaMax: parseFloat(pgaSimulated),
+                    radius: radiusKm * 1000, 
+                    mag: mag 
+                };
+                
+                const buffer = L.circle(latlng, {
+                    radius: lastEpicenterData.radius, 
+                    color: '#cc0000',
+                    fillColor: '#ff6600',
+                    fillOpacity: 0.35,
+                    weight: 2
+                });
+
+                buffer.bindPopup(`
+                    <strong>Área de Influencia Estimada</strong><br>
+                    <hr style="margin: 3px 0;">
+                    <b>Magnitud:</b> ${mag.toFixed(1)}<br>
+                    <b>PGA Máxima (Epicentro):</b> ${pgaSimulated} %g<br>
+                    <b>Radio Estimado:</b> ${radiusKm.toFixed(0)} km (MMI VI+)<br>
+                    <small>Doble clic (rápido) dentro del círculo para estimar PGA local.</small>
+                `);
+
+                buffer.on('click', function(e) { L.DomEvent.stopPropagation(e); });
+
+                buffer.on('dblclick', function(e) {
+                    L.DomEvent.stopPropagation(e);
+                    performAnalysisClick(e, false);
+                });
+                
+                influenceBufferLayer = L.layerGroup([buffer]);
+                influenceBufferLayer.addTo(map);
+                layersControl.addOverlay(influenceBufferLayer, `Buffer M${mag.toFixed(1)} (${radiusKm.toFixed(0)} km)`);
+
+                map.fitBounds(buffer.getBounds(), {padding: [50, 50]});
+            } else {
+                alert(`La magnitud M${mag.toFixed(1)} es demasiado baja para generar una zona de influencia de daño significativo (MMI VI).`);
+            }
+        }
+
+        // ----------------------------------------------------
+        // FUNCIÓN loadEarthquakes (MODIFICADA PARA POPUP)
+        // ----------------------------------------------------
+        function loadEarthquakes(url) {
+            clearEarthquakeLayer();
+
+            fetch(url)
+                .then(response => response.json())
+                .then(data => {
+                    const earthquakeLayer = L.geoJSON(data, {
+                        pointToLayer: function (feature, latlng) {
+                            const mag = feature.properties.mag || 0;
+                            return L.marker(latlng, { icon: getStarIcon(mag) });
+                        },
+                        onEachFeature: function (feature, layer) {
+                            const props = feature.properties;
+                            const coords = feature.geometry.coordinates; // [longitud, latitud, profundidad]
+                            const mag = props.mag || 0;
+                            const pgaSimulated = getSimulatedPGA(mag);
+
+                            // Formatear hora local (UTC -3 para Chile Continental)
+                            const utcTime = new Date(props.time);
+                            // Opciones para la hora local (ajustar si es necesario, JavaScript usa la zona horaria del navegador)
+                            const localTime = utcTime.toLocaleString('es-CL', {
+                                timeZone: 'America/Santiago', // Chile continental
+                                dateStyle: 'short',
+                                timeStyle: 'short'
+                            });
+
+
+                            let popupContent = `
+                                <strong>Sismo Detectado</strong><br><hr style="margin: 3px 0;">
+                                <table>
+                                    <tr><td><b>Magnitud (M):</b></td><td>${mag ? mag.toFixed(1) : 'N/A'}</td></tr>
+                                    <tr><td><b>Ubicación:</b></td><td>${props.place || 'N/A'}</td></tr>
+                                    <tr><td><b>Hora Local:</b></td><td>${localTime} (CLT)</td></tr>
+                                    <tr><td><b>Latitud:</b></td><td>${coords[1].toFixed(4)}°</td></tr>
+                                    <tr><td><b>Longitud:</b></td><td>${coords[0].toFixed(4)}°</td></tr>
+                                    <tr><td><b>Profundidad:</b></td><td>${coords[2].toFixed(1)} km</td></tr>
+                                    <tr><td colspan="2"><b>PGA Estimada (Epicentro):</b> <span style="font-weight: bold; color: red;">${pgaSimulated} %g</span></td></tr>
+                                </table>
+                                <a href="${props.url}" target="_blank">Ver Detalles USGS</a>
+                            `;
+                            layer.bindPopup(popupContent);
+
+                            layer.on('click', (e) => {
+                                const checkbox = document.getElementById('chk-influence-mode');
+                                if (checkbox && checkbox.checked) {
+                                    drawInfluenceBuffer(e.latlng, mag, pgaSimulated);
+                                }
+                            });
+                        }
+                    });
+
+                    earthquakeLayer.addTo(map);
+                    currentEarthquakeLayer = earthquakeLayer;
+                    layersControl.addOverlay(earthquakeLayer, EARTHQUAKE_LAYER_NAME);
+
+                    map.fitBounds(earthquakeLayer.getBounds(), {padding: [50, 50]});
+                })
+                .catch(error => console.error("Error al cargar datos sísmicos:", error));
+        }
+
+        const BASE_USGS_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minlatitude=-56&maxlatitude=-17.5&minlongitude=-80&maxlongitude=-66";
+
+
+        // --- 6. CONTROL PERSONALIZADO PLEGABLE (ANÁLISIS SÍSMICO) ---
+
+        const SeismicControl = L.Control.extend({
+            options: {
+                position: 'topright' 
+            },
+            onAdd: function(map) {
+                const container = L.DomUtil.create('div', 'seismic-control leaflet-bar leaflet-control');
+                
+                container.innerHTML = `
+                    <div class="seismic-header" id="seismic-header">Análisis Sísmico</div>
+                    <div id="seismic-content" style="display: block;"> 
+                        <div id="seismic-menu">
+                            <button id="btn-last5">Últimos 5 Sismos en Chile</button>
+                            <button id="btn-toggle-search">Registro Histórico de Sismos</button>
+                            
+                            <div id="date-search-area" class="date-search-container" style="display:none;">
+                                <span>Fecha Inicio:</span><input type="date" id="date-start"><br>
+                                <span>Fecha Fin:</span><input type="date" id="date-end"><br>
+                                <hr style="margin: 8px 0;">
+                                <span>Magnitud Mínima:</span><input type="number" id="min-magnitude" value="4.0" step="0.1" min="0"><br>
+                                <span>Magnitud Máxima:</span><input type="number" id="max-magnitude" value="10.0" step="0.1" min="0"><br>
+                                <button id="btn-search-range" style="margin-top: 5px;">Buscar por Rango y Magnitud</button>
+                            </div>
+                            
+                            <hr style="border: 0; border-top: 2px solid #333; margin: 15px 0;">
+                            
+                            <button id="btn-infrastructure-analysis" style="margin-top: 8px; background-color: #ffe0b2; font-weight: bold;">
+                                💾 Exportar Análisis de Infraestructura (XLSX)
+                            </button>
+                            
+                            <hr style="border: 0; border-top: 1px solid #ccc; margin: 10px 0;">
+                            
+                            <label style="display: block; padding: 5px 0;">
+                                <input type="checkbox" id="chk-influence-mode">
+                                <strong>Modo Área de Influencia (Clic Sismo)</strong>
+                            </label>
+                            <small>1. Haz clic en una estrella. 2. Haz doble clic dentro del círculo para estimar PGA local.</small>
+                            
+                            <button id="btn-clear-all" style="margin-top: 8px; background-color: #ffcccc;">Borrar TODAS las Capas Sísmicas</button>
+                            
+                        </div>
+                    </div>
+                `;
+
+                L.DomEvent.disableClickPropagation(container);
+                
+                L.DomEvent.on(container.querySelector('#seismic-header'), 'click', function() {
+                    const contentDiv = container.querySelector('#seismic-content');
+                    contentDiv.style.display = contentDiv.style.display === 'none' ? 'block' : 'none';
+                });
+                
+                L.DomEvent.on(container.querySelector('#btn-last5'), 'click', function() {
+                    const url = `${BASE_USGS_URL}&orderby=time&limit=5&minmagnitude=3.0`;
+                    loadEarthquakes(url);
+                });
+
+                L.DomEvent.on(container.querySelector('#btn-toggle-search'), 'click', function() {
+                    const searchArea = container.querySelector('#date-search-area');
+                    searchArea.style.display = searchArea.style.display === 'none' ? 'block' : 'none';
+                });
+
+                L.DomEvent.on(container.querySelector('#btn-search-range'), 'click', function() {
+                    const start = container.querySelector('#date-start').value;
+                    const end = container.querySelector('#date-end').value;
+                    const minMag = container.querySelector('#min-magnitude').value;
+                    const maxMag = container.querySelector('#max-magnitude').value;
+
+                    if (!start || !end) {
+                        alert("Por favor, selecciona una fecha de inicio y fin.");
+                        return;
+                    }
+                    if (parseFloat(minMag) > parseFloat(maxMag)) {
+                        alert("La magnitud mínima no puede ser mayor que la máxima.");
+                        return;
+                    }
+                    
+                    const url = `${BASE_USGS_URL}&starttime=${start}&endtime=${end}&minmagnitude=${minMag}&maxmagnitude=${maxMag}`;
+                    loadEarthquakes(url);
+                });
+                
+                L.DomEvent.on(container.querySelector('#btn-infrastructure-analysis'), 'click', function() {
+                    performInfrastructureAnalysis();
+                });
+                
+                L.DomEvent.on(container.querySelector('#btn-clear-all'), 'click', clearAllSeismicLayers);
+
+
+                return container;
+            },
+
+            onRemove: function(map) {}
+        });
+
+        new SeismicControl().addTo(map);
+
+
+        // --- 7. CLIC PARA COORDENADAS, VIENTO Y PGA LOCAL ---
+
+        const API_KEY = '2c8d387be912dc819184ef5082f345f1';
+
+        function degToCompass(deg) {
+            const val = Math.floor((deg / 22.5) + 0.5);
+            const arr = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSO", "SO", "OSO", "O", "ONO", "NO", "NNO"];
+            return arr[val % 16];
+        }
+
+        async function getWindData(lat,lng){
+            const apiUrl = `https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lng}&appid=${API_KEY}&units=metric`;
+            try{
+                const resp = await fetch(apiUrl);
+                if(!resp.ok){ 
+                    const errData=await resp.json(); 
+                    return `<hr><b>Viento estimado:</b><br><b style="color:red;">Error:</b> ${errData.message||'No se pudieron obtener datos.'}`; 
+                }
+                const data = await resp.json();
+                
+                const windSpeed_ms = data.wind?.speed ?? 0;
+                const windSpeed_kmh = (windSpeed_ms * 3.6).toFixed(1); 
+                
+                const windDeg = data.wind?.deg;
+                const windDirection = windDeg !== undefined ? degToCompass(windDeg) : 'N/D';
+
+                return `<hr><b>Viento estimado:</b><br>Velocidad: ${windSpeed_kmh} km/h<br>Dirección: ${windDirection} (${windDeg}°)<br>`;
+            }catch(e){ 
+                console.error("Error viento:",e); 
+                return '<hr><b>Viento estimado:</b><br><b style="color:red;">Error:</b> Problema de conexión.'; 
+            }
+        }
+
+        async function performAnalysisClick(e, loadWind = true) {
+            const latlng = e.latlng;
+            const lat = latlng.lat.toFixed(4);
+            const lng = latlng.lng.toFixed(4); 
+            
+            let coordsContent = `<b>Coordenadas:</b><br>Latitud: ${lat}°<br>Longitud: ${lng}°`;
+            let seismicContent = '';
+
+            const influenceCheckbox = document.getElementById('chk-influence-mode');
+
+            if (influenceCheckbox && influenceCheckbox.checked && influenceBufferLayer && lastEpicenterData) {
+                
+                const distanceMeters = lastEpicenterData.epicenter.distanceTo(latlng);
+                const distanceKm = distanceMeters / 1000;
+                const pgaMax = lastEpicenterData.pgaMax;
+                const pgaEstimated = attenuatePGA(pgaMax, distanceKm);
+                const isWithinHazardZone = distanceMeters <= lastEpicenterData.radius * 1.05;
+
+                let pgaColor = 'green';
+                if (pgaEstimated > 34) pgaColor = 'red';
+                else if (pgaEstimated > 18) pgaColor = 'orange';
+
+                seismicContent = `<hr>
+                    <strong>Análisis Sísmico Local (PGA Atenuada)</strong><br>
+                    <b>Epicentro M:</b> ${lastEpicenterData.mag.toFixed(1)} (PGA max: ${pgaMax.toFixed(2)} %g)<br>
+                    <b>Distancia al Epicentro:</b> ${distanceKm.toFixed(1)} km<br>
+                    <b>PGA Estimada en el Sitio:</b> <span style="font-weight: bold; color: ${pgaColor};">${pgaEstimated.toFixed(2)} %g</span>
+                    <small>${isWithinHazardZone ? '(Dentro de zona de riesgo MMI VI+)' : '(Fuera de zona de riesgo MMI VI+)'}</small><br>
+                `;
+
+            }
+
+            let initialContent = coordsContent + seismicContent;
+            
+            if (loadWind) {
+                initialContent += '<hr>Cargando datos del viento... 💨';
+            }
+
+            if(clickMarker){ 
+                clickMarker.setLatLng(latlng); 
+                clickMarker.setPopupContent(initialContent); 
+            }
+            else{ 
+                clickMarker = L.marker(latlng).addTo(map).bindPopup(initialContent); 
+            }
+            clickMarker.openPopup();
+
+            if (loadWind) {
+                const windDataHtml = await getWindData(latlng.lat, latlng.lng);
+                clickMarker.setPopupContent(coordsContent + seismicContent + windDataHtml);
+            } 
+        }
+
+        map.on('click', async e=>{
+            await performAnalysisClick(e, true); 
+        });
+
+    </script>
+
+</body>
+</html>
